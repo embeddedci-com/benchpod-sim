@@ -1,5 +1,5 @@
 // Package benchsim is a simulated EmbeddedCI BenchPod for the public website demo: it speaks the
-// pod's LAN protocol (one TCP connection per command, newline-terminated JSON, chunked replies,
+// pod's LAN protocol (persistent TCP connections, newline-terminated JSON, chunked replies,
 // the raw UART proxy) faithfully enough that the unmodified BenchPod MCP server and Python SDK
 // drive it as if it were a pod on the LAN.
 //
@@ -154,7 +154,7 @@ func (s *Sim) now() int64 { return int64(time.Since(s.epoch)) }
 func (s *Sim) wall(t int64) time.Time { return s.epoch.Add(time.Duration(t)) }
 
 // Serve accepts pod connections on ln until ln is closed (or the Sim is). Each connection
-// carries one command, like the firmware's LAN API.
+// can carry successive commands, like the firmware's LAN API.
 func (s *Sim) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	select {
@@ -263,19 +263,27 @@ func (s *Sim) serveConn(c net.Conn) {
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	_ = c.SetReadDeadline(time.Now().Add(requestReadTimeout))
-	br := bufio.NewReaderSize(c, 4096)
-	line, err := readLine(br, maxRequestBytes)
-	if err != nil || len(line) == 0 {
-		return
+	// SDK clients reuse the command socket. Closing after each reply races
+	// the next write, which may be a command that cannot safely be retried.
+	cn := &conn{Conn: c, br: bufio.NewReaderSize(c, 4096), sim: s}
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(requestReadTimeout))
+		line, err := readLine(cn.br, maxRequestBytes)
+		if err != nil || len(line) == 0 {
+			return
+		}
+		var req request
+		if json.Unmarshal(line, &req) != nil || req == nil {
+			_ = cn.send(errReply("invalid json"))
+			return
+		}
+		_ = c.SetReadDeadline(time.Time{})
+		s.dispatch(cn, req)
+		// The UART proxy takes over the byte stream.
+		if cn.closed || req.str("cmd") == "uart_proxy_start" {
+			return
+		}
 	}
-	var req request
-	if json.Unmarshal(line, &req) != nil || req == nil {
-		_, _ = c.Write(encodeLine(errReply("invalid json")))
-		return
-	}
-	_ = c.SetReadDeadline(time.Time{})
-	s.dispatch(&conn{Conn: c, br: br, sim: s}, req)
 }
 
 // readLine reads one newline-terminated line of at most max bytes.

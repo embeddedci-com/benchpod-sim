@@ -446,3 +446,27 @@ func TestCloseEndsEveryConnection(t *testing.T) {
 		t.Errorf("log: %v", sim.Log())
 	}
 }
+
+func TestDemoPersistentConnection(t *testing.T) {
+	_, addr := startSim(t)
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	r := bufio.NewReader(c)
+	for i := 0; i < 3; i++ {
+		if _, err := fmt.Fprintln(c, `{"cmd":"ping","client_api":2}`); err != nil {
+			t.Fatal(err)
+		}
+		line, err := r.ReadBytes('\n')
+		var result struct {
+			Status string
+			Data   string
+		}
+		if err != nil || json.Unmarshal(line, &result) != nil || result.Status != "ok" || result.Data != "pong" {
+			t.Fatalf("reply %d: %q %v", i, line, err)
+		}
+	}
+}
