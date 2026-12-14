@@ -233,7 +233,7 @@ func clientAPIGate(cmd string, r request) error {
 	return coded(codeClientTooOld, "client_api", n, "min_client_api", minClientAPI, "api", apiLevel)
 }
 
-// conn is one client connection: one request, then its reply (or a stream, or raw UART).
+// conn is one client connection: successive requests and replies, or a raw UART stream.
 type conn struct {
 	net.Conn
 	br  *bufio.Reader
